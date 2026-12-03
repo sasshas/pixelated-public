@@ -1,0 +1,738 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  /* Accent hue in OKLCH degrees, as on Popcornhour: the accent, its darker end, the glow's two side colours and the
+     Dark theme's grey tint all follow it, so an accent colour in Settings -> Appearance is just a hue
+     (utils/uiPreferences.js sets --h on <html>). 290 = violet, Collectabase's own look. */
+  --h: 290;
+  --hs: calc(var(--h) + 10);
+  --primary: oklch(0.66 0.17 var(--h));
+  --primary-dark: oklch(0.54 0.19 var(--h));
+  --secondary: oklch(0.66 0.17 calc(var(--h) + 60));
+  --accent-tertiary: oklch(0.74 0.13 calc(var(--h) - 55));
+  --bg: #09090b;
+  --bg-light: rgba(24, 24, 27, 0.6);
+  --bg-lighter: rgba(39, 39, 42, 0.7);
+  /* The solid raised colour behind drop-down menus and the like. */
+  --menu-bg: rgb(24, 24, 27);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-border-hover: rgba(255, 255, 255, 0.15);
+  --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+  --card-blur: blur(16px);
+
+  --text: #f8fafc;
+  --text-muted: #94a3b8;
+  --border: var(--glass-border); /* Alias for older usages */
+  --success: #10b981;
+  --warning: #f59e0b;
+  --error: #ef4444;
+
+  --container-padding: 2rem;
+  --btn-padding-y: 0.75rem;
+  --btn-padding-x: 1.5rem;
+  --btn-min-height: 44px;
+  --card-padding: 1.5rem;
+  --field-padding-y: 0.75rem;
+  --field-padding-x: 1rem;
+}
+
+/* Theme "Dark" (Settings -> Appearance -> Theme; the default above is "AMOLED"), as on Popcornhour: a softer dark
+   grey (about #232325) instead of near black, with lighter cards and pills and stronger edges so they stand apart
+   from the page. Only a whisper of the accent hue, so it reads as grey. */
+:root[data-theme='dark'] {
+  --bg: oklch(0.25 0.006 var(--hs));
+  --bg-light: oklch(0.30 0.008 var(--hs) / 0.75);
+  --bg-lighter: oklch(0.36 0.009 var(--hs) / 0.8);
+  --menu-bg: oklch(0.32 0.008 var(--hs));
+  --glass-border: rgba(255, 255, 255, 0.24);
+  --glass-border-hover: rgba(255, 255, 255, 0.34);
+  --text-muted: oklch(0.78 0.012 var(--hs));
+}
+
+:root[data-density='compact'] {
+  --container-padding: 1.25rem;
+  --btn-padding-y: 0.5rem;
+  --btn-padding-x: 1rem;
+  --btn-min-height: 36px;
+  --card-padding: 1rem;
+  --field-padding-y: 0.5rem;
+  --field-padding-x: 0.75rem;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  line-height: 1.6;
+  overscroll-behavior: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The glow the glass blurs. A fixed layer of its own instead of `background-attachment: fixed`, which made the
+   browser repaint the whole page on every scroll frame (and which iOS Safari ignores, so it scrolled away there). */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 10% 20%, color-mix(in srgb, var(--primary) 24%, transparent), transparent 30%),
+    radial-gradient(circle at 90% 80%, color-mix(in srgb, var(--secondary) 24%, transparent), transparent 30%),
+    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent-tertiary) 16%, transparent), transparent 40%);
+}
+
+#app {
+  min-height: 100vh;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Page changes (utils/viewTransitions.js). Browsers without view transitions ignore all of this.
+   --------------------------------------------------------------------------------------------- */
+
+/* Any page change: the old page fades into the new one, quickly. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.22s;
+}
+
+/* Switching between the main tabs: instead of two busy pages showing through each other, the old page fades out
+   quickly and the new one fades in while settling from very slightly smaller ("fade through"). */
+html[data-vt="tab"]::view-transition-old(root) {
+  animation: vt-tab-out 0.09s linear both;
+}
+html[data-vt="tab"]::view-transition-new(root) {
+  animation: vt-tab-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+}
+@keyframes vt-tab-out { to { opacity: 0; } }
+@keyframes vt-tab-in { from { opacity: 0; transform: scale(0.985); } }
+
+/* The bottom bar and the sidebar are lifted out of the fade and shown live, so they never flicker and the active tab's
+   highlight animates as normal. (Their names are set in App.vue only during a page change.) */
+::view-transition-group(mobile-nav),
+::view-transition-new(mobile-nav),
+::view-transition-group(sidebar),
+::view-transition-new(sidebar),
+::view-transition-group(add-fab),
+::view-transition-new(add-fab) {
+  animation: none;
+}
+::view-transition-old(mobile-nav),
+::view-transition-old(sidebar),
+::view-transition-old(add-fab) {
+  animation: none;
+  opacity: 0;
+}
+
+/* The tapped cover moves and grows into the cover of the page it opens, and back on the way out. Drawn on top of
+   everything else that moves. */
+::view-transition-group(hero-poster) {
+  z-index: 1;
+  animation-duration: 0.34s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* The two pictures are the same cover at different sizes: stretch both to the moving box so they stay lined up. */
+::view-transition-old(hero-poster),
+::view-transition-new(hero-poster) {
+  height: 100%;
+  object-fit: cover;
+  animation-duration: 0.34s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* Navigation Base Extracted To App.vue for Scoped Glassmorphism */
+.top-bar {
+  background: var(--bg-light);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
+  display: flex;
+  gap: 2rem;
+  align-items: center;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+nav a {
+  color: var(--text-muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 0.25s ease;
+}
+
+nav a:hover,
+nav a.router-link-active {
+  color: var(--primary);
+}
+
+.logo {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--text);
+  margin-right: auto;
+  letter-spacing: -0.02em;
+}
+.logo span {
+  color: var(--primary);
+}
+
+/* Container */
+.container {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: var(--container-padding);
+  width: 100%;
+}
+
+/* Buttons w/ Glassy Premium Feel */
+.btn {
+  padding: var(--btn-padding-y) var(--btn-padding-x);
+  border-radius: 0.75rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-weight: 600;
+  font-family: 'Inter', sans-serif;
+  letter-spacing: 0.02em;
+  /* Named properties rather than `all`, so a layout change (padding, width) never animates and relayouts each frame. */
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s ease, filter 0.3s ease,
+    background-color 0.3s ease, border-color 0.3s ease, opacity 0.3s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  touch-action: manipulation;
+  min-height: var(--btn-min-height);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
+  color: white;
+  box-shadow: 0 4px 14px 0 color-mix(in srgb, var(--primary) 39%, transparent);
+}
+
+.btn-primary:active {
+  transform: translateY(0);
+}
+
+.btn-secondary {
+  background: var(--bg-lighter);
+  backdrop-filter: blur(8px);
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+}
+
+.btn-danger {
+  background: linear-gradient(135deg, var(--error) 0%, #b91c1c 100%);
+  color: white;
+  box-shadow: 0 4px 14px 0 rgba(239, 68, 68, 0.3);
+}
+
+/* Cards (Glassmorphism Base) */
+.card {
+  background: var(--bg-light);
+  border-radius: 1rem;
+  padding: var(--card-padding);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
+  box-shadow: var(--glass-shadow);
+  transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+/* Only where there is a real pointer: on a phone :hover sticks after a tap. */
+@media (hover: hover) {
+  .card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.45);
+    border-color: var(--glass-border-hover);
+  }
+  .btn-primary:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px 0 rgba(139, 92, 246, 0.45);
+    filter: brightness(1.1);
+  }
+  .btn-secondary:hover {
+    background: rgba(63, 63, 70, 0.8);
+    border-color: var(--glass-border-hover);
+    transform: translateY(-2px);
+  }
+  .btn-primary:active,
+  .btn-secondary:active {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Form Elements */
+input, select, textarea {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+  padding: var(--field-padding-y) var(--field-padding-x);
+  border-radius: 0.75rem;
+  font-family: 'Inter', sans-serif;
+  font-size: 1rem;
+  width: 100%;
+  transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  width: auto;
+  padding: 0;
+  border: 0;
+}
+
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  background: rgba(0, 0, 0, 0.4);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2);
+}
+
+.form-group {
+  margin-bottom: 1.25rem;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* Grid */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1.5rem;
+}
+
+/* Utilities */
+.text-muted { color: var(--text-muted); }
+.text-success { color: var(--success); }
+.text-error { color: var(--error); }
+.mb-1 { margin-bottom: 0.5rem; }
+.mb-2 { margin-bottom: 1rem; }
+.mb-3 { margin-bottom: 1.5rem; }
+.flex { display: flex; }
+.flex-between { justify-content: space-between; }
+.items-center { align-items: center; }
+.gap-1 { gap: 0.5rem; }
+.gap-2 { gap: 1rem; }
+
+/* Loading */
+.loading {
+  text-align: center;
+  padding: 3rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  animation: pulse 2s infinite ease-in-out;
+}
+
+@keyframes pulse {
+  0% { opacity: 0.5; }
+  50% { opacity: 1; text-shadow: 0 0 10px rgba(255,255,255,0.2); }
+  100% { opacity: 0.5; }
+}
+
+/* Empty State */
+.empty {
+  text-align: center;
+  padding: 4rem 2rem;
+  color: var(--text-muted);
+  background: var(--bg-light);
+  border-radius: 1rem;
+  border: 1px dashed var(--glass-border);
+  backdrop-filter: var(--card-blur);
+}
+
+.empty h3 {
+  color: var(--text);
+  margin-bottom: 0.5rem;
+}
+
+/* Responsive Overrides */
+@media (max-width: 639px) {
+  .container {
+    /* Also the variable: rows that reach out to the screen edge (the status pills) bleed out by exactly this much. */
+    --container-padding: 1rem;
+    padding: 1rem;
+  }
+  .grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  select {
+    font-size: 1rem;
+  }
+  .btn {
+    justify-content: center;
+  }
+  .card {
+    padding: 1.25rem;
+    border-radius: 0.875rem;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Page toolbars, as Popcornhour's (its Library and list toolbars). On a phone the bar itself is StickyControls.vue.
+    - .tb        the toolbar: its rows stacked 12px apart
+    - .tb-row    one row: pill group, then the count, then .tb-end (pushed right) with the pills; wraps on a phone
+    - .tb-group  a row of choices in one rounded track; the picked .tb-seg is filled with the accent colour
+    - .tb-pill   a small round pill (Sort, and the like; ToolbarMenu.vue for drop-downs)
+    - .tb-search a round search field
+    - .tb-count  the item count, small and muted
+   --------------------------------------------------------------------------------------------- */
+.tb {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.tb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.75rem;
+  min-width: 0;
+}
+
+.tb-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.tb-count {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.tb-group {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 0.25rem;
+  border-radius: 9999px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-lighter);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tb-group::-webkit-scrollbar {
+  display: none;
+}
+
+.tb-seg {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.625rem 1rem;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tb-seg:hover {
+  color: var(--text);
+}
+
+.tb-seg.active {
+  background: var(--primary);
+  color: #fff;
+}
+
+/* A count inside a choice: a shade lighter than its name, on the filled one too. */
+.tb-seg-count {
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+.tb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 9999px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-lighter);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tb-pill:hover,
+.tb-pill[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--primary) 50%, transparent);
+}
+
+.tb-pill:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tb-pill svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tb-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 9999px;
+  background: var(--bg-light);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.tb-search:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.tb-search > svg {
+  position: absolute;
+  left: 0.875rem;
+  width: 1rem;
+  height: 1rem;
+  color: var(--text-muted);
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tb-search input {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 9999px;
+  padding: 0.625rem 2.5rem 0.625rem 2.75rem;
+  font-size: 0.875rem;
+  box-shadow: none;
+}
+
+.tb-search input:focus {
+  background: transparent;
+  box-shadow: none;
+}
+
+.tb-search input::placeholder {
+  color: var(--text-muted);
+}
+
+.tb-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.tb-search-clear {
+  position: absolute;
+  right: 0.75rem;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 9999px;
+  /* A filled round button, so the × stands out from the text rather than reading as a faint mark */
+  background: color-mix(in srgb, var(--text-muted) 30%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.tb-search-clear:hover {
+  background: color-mix(in srgb, var(--text-muted) 50%, transparent);
+}
+
+.tb-search-clear svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+@media (min-width: 769px) {
+  .tb {
+    gap: 1rem;
+  }
+}
+
+/* On a phone a pill group takes the whole row and its choices share it out evenly, a touch tighter (Popcornhour's). */
+@media (max-width: 768px) {
+  .tb-group {
+    display: flex;
+    width: 100%;
+  }
+
+  /* The count gives way (ellipsis) rather than pushing the pills beside it onto a line of their own. */
+  .tb-count {
+    flex: 1 1 0;
+  }
+
+  .tb-seg {
+    flex: 1 0 auto;
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Liquid glass (optional, <html data-glass>, switched in Settings -> Appearance; utils/uiPreferences.js).
+   Like Popcornhour's: frosted, see-through panels with a sheen and a bright top edge, over a stronger glow of
+   the theme colour. It restyles only the app's "chrome" (menu, bars, cards, menus, pills, buttons over the
+   artwork) and never the cover pictures. `:root[data-glass]` outranks the pages' own (scoped) styles, so no
+   !important is needed.
+   --------------------------------------------------------------------------------------------- */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-glass] {
+    --glass-border: rgba(255, 255, 255, 0.14);
+    --glass-border-hover: rgba(255, 255, 255, 0.24);
+    --glass-blur: blur(22px) saturate(180%);
+    --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.07));
+    --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 12px 32px rgba(0, 0, 0, 0.3);
+  }
+  /* Dark with Liquid glass: glass's own fainter edges made the pills almost vanish on grey (as on Popcornhour). */
+  :root[data-glass][data-theme='dark'] {
+    --glass-border: rgba(255, 255, 255, 0.26);
+    --glass-border-hover: rgba(255, 255, 255, 0.36);
+  }
+
+  /* The glow the glass blurs: stronger and wider than the usual one. */
+  :root[data-glass] body::before {
+    background-image:
+      radial-gradient(48rem 36rem at 8% -8%, color-mix(in srgb, var(--primary) 45%, transparent), transparent 65%),
+      radial-gradient(42rem 34rem at 96% 6%, color-mix(in srgb, var(--secondary) 34%, transparent), transparent 62%),
+      radial-gradient(52rem 40rem at 60% 108%, color-mix(in srgb, var(--accent-tertiary) 30%, transparent), transparent 62%);
+  }
+
+  /* Side menu and the phone's bottom bar. The bottom bar sits over covers, so it stays darker for its icons. */
+  :root[data-glass] .desktop-sidebar,
+  :root[data-glass] .mobile-nav {
+    background-color: rgba(255, 255, 255, 0.04);
+    background-image: var(--glass-sheen);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+
+  :root[data-glass] .mobile-nav {
+    background-color: color-mix(in srgb, var(--bg) 60%, transparent);
+  }
+
+  /* Cards and pop-up windows. */
+  :root[data-glass] .card,
+  :root[data-glass] .modal {
+    background-color: rgba(255, 255, 255, 0.05);
+    background-image: var(--glass-sheen);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+    box-shadow: var(--glass-edge);
+  }
+
+  /* Drop-down menus. */
+  :root[data-glass] .menu-list {
+    background-color: rgba(40, 40, 52, 0.55);
+    background-image: var(--glass-sheen);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    backdrop-filter: blur(28px) saturate(190%);
+    box-shadow: var(--glass-edge);
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  /* Pills and secondary buttons. */
+  :root[data-glass] .btn-secondary,
+  :root[data-glass] .tb-group,
+  :root[data-glass] .tb-pill,
+  :root[data-glass] .tb-search,
+  :root[data-glass] .genre-pill,
+  :root[data-glass] .score-pill,
+  :root[data-glass] .release-pill {
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: var(--glass-sheen);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    backdrop-filter: blur(16px) saturate(160%);
+    border-color: var(--glass-border);
+  }
+
+  @media (hover: hover) {
+    :root[data-glass] .btn-secondary:hover {
+      background-color: rgba(255, 255, 255, 0.13);
+      border-color: var(--glass-border-hover);
+    }
+  }
+
+  /* Buttons floating over the artwork (Back, Watch trailer): clear glass with a sheen. The backdrop is darkened a
+     touch so the white icon and text stay readable over a bright picture. */
+  :root[data-glass] .float-glass {
+    background-color: rgba(255, 255, 255, 0.05);
+    background-image: var(--glass-sheen);
+    -webkit-backdrop-filter: blur(14px) saturate(200%) brightness(0.74);
+    backdrop-filter: blur(14px) saturate(200%) brightness(0.74);
+    border-color: var(--glass-border);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  }
+
+  :root[data-glass] .float-glass svg {
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.45));
+  }
+}

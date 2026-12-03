@@ -1,0 +1,667 @@
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
+
+from ..errors import bad_request, not_found
+from ..security import require_admin_access
+from ..schemas import BarcodeLookup, TitleSearch, IGDBSearch
+from ...database import dict_from_row, get_db, set_app_meta
+from ... import jobs
+from ...services.lookup_service import (
+    cache_remote_cover,
+    lookup_age_rating,
+    get_console_image,
+    lookup_upcitemdb_barcode,
+    lookup_combined_title,
+    lookup_box_scans,
+    lookup_igdb_game,
+    lookup_game_page,
+    lookup_backdrop,
+    lookup_igdb_title,
+    lookup_item_extras,
+    lookup_overview,
+    lookup_play_modes,
+    lookup_rawg_details,
+    lookup_rawg_title,
+    lookup_scores,
+    lookup_search_games,
+    lookup_time_to_beat,
+    lookup_trailer,
+    lookup_trending_games,
+    lookup_walkthrough,
+    lookup_walkthrough_options,
+    ign_wiki_slug,
+    lookup_comicvine_title,
+    lookup_hobbydb_title,
+    lookup_mfc_title,
+    make_console_placeholder_data_url,
+    normalize_barcode,
+)
+from ...services.company_games import lookup_company_games
+
+router = APIRouter()
+FALLBACKS_DIR = Path(__file__).resolve().parents[2] / "static" / "console-fallbacks"
+
+
+def _placeholder_query(item: dict) -> str:
+    platform = str(item.get("platform_name") or "").strip()
+    title = str(item.get("title") or "").strip()
+    return " ".join([part for part in [platform, title] if part]).strip()
+
+
+def _normalize_text(value: str) -> str:
+    return " ".join(str(value or "").lower().replace("/", " ").replace("-", " ").split())
+
+
+def _should_use_console_placeholder(item: dict) -> bool:
+    item_type = str(item.get("item_type") or "").lower()
+    if item_type in {"console", "accessory"}:
+        return True
+
+    title = _normalize_text(item.get("title") or "")
+    platform = _normalize_text(item.get("platform_name") or "")
+
+    keyword_hits = [
+        "console",
+        "system",
+        "bundle",
+        "controller",
+        "gamepad",
+        "joy con",
+        "wireless",
+        "handheld",
+    ]
+    if any(k in title for k in keyword_hits):
+        return True
+
+    # Imported console titles are often "platform + capacity/model" while item_type may still be "game".
+    if platform and platform in title and any(k in title for k in ["gb", "tb", "model", "edition", "set"]):
+        return True
+
+    return False
+
+
+@router.get("/api/console-fallbacks")
+async def list_console_fallbacks():
+    if not FALLBACKS_DIR.is_dir():
+        return {"items": []}
+
+    allowed_ext = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+    items = []
+    for entry in FALLBACKS_DIR.rglob("*"):
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in allowed_ext:
+            continue
+        rel = entry.relative_to(FALLBACKS_DIR)
+        encoded_rel = "/".join(quote(part) for part in rel.parts)
+        folder = rel.parent.as_posix()
+        if folder == ".":
+            folder = ""
+        items.append(
+            {
+                "filename": entry.name,
+                "path": rel.as_posix(),
+                "folder": folder,
+                "name": entry.stem.replace("-", " ").strip(),
+                "url": f"/console-fallbacks/{encoded_rel}",
+            }
+        )
+
+    items.sort(key=lambda x: x["path"].lower())
+    return {"items": items}
+
+
+@router.post("/api/lookup/igdb")
+async def lookup_igdb(search: IGDBSearch):
+    return await lookup_igdb_title(search.title)
+
+
+@router.get("/api/lookup/igdb/{igdb_id}")
+async def lookup_igdb_by_id(igdb_id: int):
+    """One IGDB game, for the add page opened from Search or Home with the game already chosen."""
+    return await lookup_igdb_game(igdb_id)
+
+
+@router.get("/api/lookup/box-scans")
+async def lookup_game_box_scans(title: str = Query("", max_length=200), platform: str = Query("", max_length=100)):
+    """GameTDB's box scans of a game on a platform, one per region (Wii, GameCube, Wii U, DS, 3DS, Switch and PS3)."""
+    return await lookup_box_scans(title, platform)
+
+
+@router.post("/api/lookup/rawg")
+async def lookup_rawg(search: IGDBSearch):
+    return await lookup_rawg_title(search.title)
+
+
+@router.get("/api/lookup/rawg/{rawg_id}")
+async def lookup_rawg_game(rawg_id: int):
+    """Developer, publisher and description for a picked RAWG result (its search results don't have them)."""
+    return await lookup_rawg_details(rawg_id)
+
+
+@router.post("/api/lookup/combined")
+async def lookup_combined(search: TitleSearch):
+    return await lookup_combined_title(search.title)
+
+@router.post("/api/lookup/comicvine")
+async def lookup_comicvine(search: TitleSearch):
+    return await lookup_comicvine_title(search.title)
+
+@router.post("/api/lookup/hobbydb")
+async def lookup_hobbydb(search: TitleSearch):
+    data = await lookup_hobbydb_title(search.title)
+    # Cache cover images locally so search result thumbnails don't break
+    for result in data.get("results", []):
+        if result.get("cover_url"):
+            result["cover_url"] = await cache_remote_cover(result["cover_url"])
+    return data
+
+@router.post("/api/lookup/mfc")
+async def lookup_mfc(search: TitleSearch):
+    data = await lookup_mfc_title(search.title)
+    # Cache cover images locally so search result thumbnails don't break
+    for result in data.get("results", []):
+        if result.get("cover_url"):
+            result["cover_url"] = await cache_remote_cover(result["cover_url"])
+    return data
+
+
+@router.post("/api/lookup/barcode")
+async def lookup_barcode(search: BarcodeLookup):
+    normalized = normalize_barcode(search.barcode)
+    if len(normalized) < 8:
+        raise bad_request("Invalid barcode. Please scan a valid UPC/EAN code.")
+
+    with get_db() as db:
+        existing = db.execute(
+            """
+            SELECT g.id, g.title, g.platform_id, g.barcode, g.cover_url, p.name AS platform_name
+            FROM games g
+            LEFT JOIN platforms p ON g.platform_id = p.id
+            WHERE REPLACE(REPLACE(REPLACE(COALESCE(g.barcode, ''), ' ', ''), '-', ''), '.', '') = ?
+            ORDER BY g.updated_at DESC
+            LIMIT 1
+            """,
+            (normalized,),
+        ).fetchone()
+
+    existing_item = dict_from_row(existing) if existing else None
+
+    upc_lookup = await lookup_upcitemdb_barcode(normalized)
+    upc_results = upc_lookup.get("results", [])
+    upc_error = upc_lookup.get("error")
+
+    # EAN/UPC variants often differ by one leading zero.
+    if not upc_results:
+        alt = None
+        if len(normalized) == 12:
+            alt = f"0{normalized}"
+        elif len(normalized) == 13 and normalized.startswith("0"):
+            alt = normalized[1:]
+        if alt:
+            alt_lookup = await lookup_upcitemdb_barcode(alt)
+            if alt_lookup.get("results"):
+                upc_results = alt_lookup.get("results", [])
+                upc_error = alt_lookup.get("error")
+
+    title_candidates = []
+    seen_titles = set()
+    for item in upc_results:
+        title = str(item.get("title") or "").strip()
+        key = title.lower()
+        if title and key not in seen_titles:
+            title_candidates.append(title)
+            seen_titles.add(key)
+
+    lookup_title = title_candidates[0] if title_candidates else None
+    suggestions = []
+    combined_errors = {"igdb": None, "rawg": None}
+    if lookup_title:
+        combined = await lookup_combined_title(lookup_title)
+        combined_errors = combined.get("errors", combined_errors)
+        suggestions = combined.get("results", [])
+
+    return {
+        "barcode": search.barcode,
+        "normalized_barcode": normalized,
+        "existing": existing_item,
+        "lookup_title": lookup_title,
+        "title_candidates": title_candidates,
+        "suggestions": suggestions[:8],
+        "external_matches": upc_results,
+        "errors": {
+            "upcitemdb": upc_error,
+            "igdb": combined_errors.get("igdb"),
+            "rawg": combined_errors.get("rawg"),
+        },
+    }
+
+
+@router.post("/api/games/{game_id}/enrich")
+async def enrich_game_cover(game_id: int):
+    with get_db() as db:
+        row = db.execute(
+            """
+            SELECT g.*, p.name as platform_name, p.type as platform_type
+            FROM games g LEFT JOIN platforms p ON g.platform_id = p.id
+            WHERE g.id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    cover_url = None
+    if _should_use_console_placeholder(game):
+        cover_url = get_console_image(_placeholder_query(game))
+
+    igdb = await lookup_igdb_title(game["title"])
+    igdb_results = igdb.get("results", [])
+    if not cover_url and igdb_results and igdb_results[0].get("cover_url"):
+        cover_url = igdb_results[0]["cover_url"]
+
+    if not cover_url and game.get("platform_name"):
+        scans = (await lookup_box_scans(game["title"], game["platform_name"])).get("scans") or []
+        cover_url = scans[0]["url"] if scans else None
+
+    if not cover_url and _should_use_console_placeholder(game):
+        cover_url = get_console_image(_placeholder_query(game))
+
+    if not cover_url:
+        raise not_found("No cover found")
+
+    cover_url = await cache_remote_cover(cover_url)
+    if isinstance(cover_url, str) and cover_url.startswith(("http://", "https://")):
+        cover_url = make_console_placeholder_data_url(game.get("platform_name") or game.get("title", ""))
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET cover_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (cover_url, game_id),
+        )
+        db.commit()
+    return {"cover_url": cover_url}
+
+
+@router.post("/api/games/{game_id}/backdrop")
+async def find_game_backdrop(game_id: int):
+    """Look up wide artwork for the top of the item's page (IGDB, then RAWG), keep a local copy and save it.
+
+    When nothing is found the item is marked with an empty backdrop, so its page doesn't search again on every visit
+    (this endpoint can still be called to try again)."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    backdrop_url = await lookup_backdrop(game.get("title") or "", game.get("igdb_id"))
+    if backdrop_url:
+        backdrop_url = await cache_remote_cover(backdrop_url)
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET backdrop_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (backdrop_url or "", game_id),
+        )
+        db.commit()
+
+    if not backdrop_url:
+        raise not_found("No artwork found")
+    return {"backdrop_url": backdrop_url}
+
+
+@router.post("/api/games/{game_id}/scores")
+async def find_game_scores(game_id: int):
+    """Look up review scores for the item's page (IGDB and RAWG) and save them.
+
+    When nothing is found the item is saved with no scores ("{}"), so its page doesn't search again on every visit
+    (this endpoint can still be called to try again)."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    scores = await lookup_scores(game.get("title") or "", game.get("igdb_id"))
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET scores = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(scores), game_id),
+        )
+        db.commit()
+    return {"scores": scores}
+
+
+@router.post("/api/games/{game_id}/trailer")
+async def find_game_trailer(game_id: int):
+    """Look up the game's trailer on IGDB (a YouTube video) and save its id.
+
+    When nothing is found the item is saved with an empty trailer, so its page doesn't search again on every visit
+    (this endpoint can still be called to try again)."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    trailer_key = await lookup_trailer(game.get("title") or "", game.get("igdb_id"))
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET trailer_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (trailer_key or "", game_id),
+        )
+        db.commit()
+
+    if not trailer_key:
+        raise not_found("No trailer found")
+    return {"trailer_key": trailer_key}
+
+
+@router.post("/api/games/{game_id}/time-to-beat")
+async def find_game_time_to_beat(game_id: int):
+    """Look up how long the game takes to beat (IGDB players' times) and save it.
+
+    When nothing is found the item is saved with no times ("{}"), so its page doesn't search again on every visit
+    (this endpoint can still be called to try again). When IGDB isn't set up or couldn't be reached nothing is saved
+    and "retry" is set."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    time_to_beat = await lookup_time_to_beat(game.get("title") or "", game.get("igdb_id"))
+    if time_to_beat is None:
+        return {"time_to_beat": None, "retry": True}
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET time_to_beat = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(time_to_beat), game_id),
+        )
+        db.commit()
+    return {"time_to_beat": time_to_beat}
+
+
+@router.get("/api/games/{game_id}/extras")
+async def game_extras(game_id: int):
+    """The screenshots and similar games for the bottom of the item's page, from IGDB. Not saved: IGDB's page for the
+    game is kept for an hour and asked for again after that."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+    return await lookup_item_extras(game.get("title") or "", game.get("igdb_id"))
+
+
+@router.post("/api/games/{game_id}/age-rating")
+async def find_game_age_rating(game_id: int):
+    """Look up the game's Australian Classification (from IGDB's age ratings) and save it.
+
+    When IGDB has none the item is saved with "" so its page doesn't search again on every visit. When IGDB isn't set
+    up or couldn't be reached nothing is saved and "retry" is set."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    age_rating = await lookup_age_rating(game.get("title") or "", game.get("igdb_id"))
+    if age_rating is None:
+        return {"age_rating": None, "retry": True}
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET age_rating = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (age_rating, game_id),
+        )
+        db.commit()
+    return {"age_rating": age_rating}
+
+
+@router.post("/api/games/{game_id}/play-modes")
+async def find_game_play_modes(game_id: int):
+    """Look up how the game plays (single player, co-op and multiplayer on its platform, perspective) on IGDB and
+    save it.
+
+    When IGDB knows nothing the item is saved with "{}" so its page doesn't search again on every visit. When IGDB
+    isn't set up or couldn't be reached nothing is saved and "retry" is set. Asking again replaces what was typed in
+    by hand."""
+    with get_db() as db:
+        row = db.execute(
+            "SELECT g.id, g.title, g.igdb_id, p.name AS platform_name FROM games g"
+            " LEFT JOIN platforms p ON g.platform_id = p.id WHERE g.id = ?",
+            (game_id,),
+        ).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    play_modes = await lookup_play_modes(game.get("title") or "", game.get("igdb_id"), game.get("platform_name") or "")
+    if play_modes is None:
+        return {"play_modes": None, "retry": True}
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET play_modes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(play_modes), game_id),
+        )
+        db.commit()
+    return {"play_modes": play_modes}
+
+
+@router.post("/api/games/{game_id}/overview")
+async def find_game_overview(game_id: int):
+    """Look up the game's overview (IGDB's summary, else RAWG's description) and save it as its description.
+
+    Only a game with no description is filled in: one typed in the meantime is kept. When neither source has one the
+    item is saved with "" so its page doesn't search again on every visit. When neither could be asked nothing is
+    saved and "retry" is set."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    overview = await lookup_overview(game.get("title") or "", game.get("igdb_id"))
+    if overview is None:
+        return {"description": None, "retry": True}
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET description = ?, updated_at = CURRENT_TIMESTAMP"
+            " WHERE id = ? AND TRIM(COALESCE(description, '')) = ''",
+            (overview, game_id),
+        )
+        db.commit()
+    with get_db() as db:
+        saved = db.execute("SELECT description FROM games WHERE id = ?", (game_id,)).fetchone()
+    return {"description": saved["description"] if saved else overview}
+
+
+@router.post("/api/games/{game_id}/walkthrough")
+async def find_game_walkthrough(game_id: int, slug: str = Query(default="")):
+    """Look up the game's walkthrough in IGN's guide (its chapters, each linking to its page there) and save it.
+
+    The guide it has already (one chosen from the options, say) is tried before its title. `slug` is an IGN guide
+    picked from the options (its slug or a link to it): only that one is looked up.
+    When IGN has none the item is saved with an empty one ("{}"), so its page doesn't search again on every visit.
+    When IGN can't be reached nothing is saved and "retry" is true, so the page asks again on a later visit."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, walkthrough FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+
+    if slug:
+        chosen = ign_wiki_slug(slug)
+        if not chosen:
+            raise bad_request("Not an IGN guide")
+        walkthrough = await lookup_walkthrough("", [chosen], only_slugs=True)
+        if walkthrough is None:
+            return {"walkthrough": None, "retry": True}
+        if not walkthrough.get("chapters"):
+            # A guide picked by hand that has no walkthrough leaves what was saved as it is.
+            return {"walkthrough": walkthrough}
+    else:
+        try:
+            saved = json.loads(game.get("walkthrough") or "null") or {}
+        except ValueError:
+            saved = {}
+        saved_slug = ign_wiki_slug(saved.get("url") or "") if isinstance(saved, dict) else None
+        walkthrough = await lookup_walkthrough(game.get("title") or "", [saved_slug] if saved_slug else None)
+        if walkthrough is None:
+            return {"walkthrough": None, "retry": True}
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET walkthrough = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(walkthrough), game_id),
+        )
+        db.commit()
+    return {"walkthrough": walkthrough}
+
+
+@router.get("/api/games/{game_id}/walkthrough/options")
+async def game_walkthrough_options(game_id: int, q: str = Query(default="")):
+    """IGN guides with a walkthrough that may be this game's, to choose from when its title finds none: found from
+    its title and the other names IGDB has for it, or from `q` (another name, or a link to an IGN guide)."""
+    with get_db() as db:
+        row = db.execute("SELECT id, title, igdb_id FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        game = dict_from_row(row)
+    return await lookup_walkthrough_options(game.get("title") or "", game.get("igdb_id"), q.strip()[:200])
+
+
+@router.get("/api/companies/games")
+async def company_games(name: list[str] = Query(default=[])):
+    """Every game a company developed or published, from IGDB, for its page in the collection. Pass each of the
+    company's names as `name` (its usual one and the others it is stored under)."""
+    return await lookup_company_games(name)
+
+
+@router.get("/api/trending")
+async def trending_games():
+    """Home's rows of games from IGDB: trending, being played right now, new releases and most anticipated."""
+    return await lookup_trending_games()
+
+
+@router.get("/api/search/games")
+async def search_games(q: str = Query(default="", max_length=200)):
+    """The Search page's games from IGDB, whether or not they are in the collection (the page marks those that are)."""
+    return await lookup_search_games(q)
+
+
+@router.get("/api/igdb/games/{igdb_id}")
+async def igdb_game_page(igdb_id: int):
+    """The page of a game not in the collection (opened from Search or Home): its details, artwork, trailer,
+    screenshots, times to beat and similar games, from IGDB."""
+    return await lookup_game_page(igdb_id)
+
+
+@router.post("/api/games/{game_id}/cover-placeholder")
+async def set_console_placeholder_cover(game_id: int):
+    with get_db() as db:
+        row = db.execute(
+            """
+            SELECT g.*, p.name as platform_name, p.type as platform_type
+            FROM games g LEFT JOIN platforms p ON g.platform_id = p.id
+            WHERE g.id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        if not row:
+            raise not_found("Game not found")
+        item = dict_from_row(row)
+
+    cover_url = get_console_image(_placeholder_query(item))
+    if not cover_url:
+        raise not_found("No console placeholder available for this item")
+
+    cover_url = await cache_remote_cover(cover_url)
+    if isinstance(cover_url, str) and cover_url.startswith(("http://", "https://")):
+        cover_url = make_console_placeholder_data_url(item.get("platform_name") or item.get("title", ""))
+    with get_db() as db:
+        db.execute(
+            "UPDATE games SET cover_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (cover_url, game_id),
+        )
+        db.commit()
+    return {"cover_url": cover_url}
+
+
+@router.post("/api/enrich/all")
+async def enrich_all_covers(
+    background_tasks: BackgroundTasks,
+    limit: int = 20,
+    _admin: None = Depends(require_admin_access),
+):
+    """Kick off a background job to enrich covers for up to `limit` items.
+    Returns immediately with a job_id. Poll /api/jobs/{job_id} for progress.
+    """
+    with get_db() as db:
+        rows = db.execute(
+            """
+            SELECT g.*, p.name as platform_name, p.type as platform_type
+            FROM games g LEFT JOIN platforms p ON g.platform_id = p.id
+            WHERE (g.cover_url IS NULL OR g.cover_url = '') AND g.is_wishlist = 0
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        items = [dict_from_row(row) for row in rows]
+
+    job_id = jobs.start("bulk_enrich", total=len(items))
+    background_tasks.add_task(_run_enrich_all_covers, job_id, items)
+    return {"job_id": job_id, "total": len(items), "state": "running"}
+
+
+async def _run_enrich_all_covers(job_id: str, items: list) -> None:
+    success = 0
+    failed = 0
+    for i, item in enumerate(items):
+        jobs.update(job_id, progress=i + 1)
+        cover_url = None
+        if _should_use_console_placeholder(item):
+            cover_url = get_console_image(_placeholder_query(item))
+
+        igdb = await lookup_igdb_title(item["title"])
+        igdb_results = igdb.get("results", [])
+        if not cover_url and igdb_results and igdb_results[0].get("cover_url"):
+            cover_url = igdb_results[0]["cover_url"]
+
+        if not cover_url and item.get("platform_name"):
+            scans = (await lookup_box_scans(item["title"], item["platform_name"])).get("scans") or []
+            cover_url = scans[0]["url"] if scans else None
+
+        if not cover_url and _should_use_console_placeholder(item):
+            cover_url = get_console_image(_placeholder_query(item))
+
+        if cover_url:
+            cover_url = await cache_remote_cover(cover_url)
+            with get_db() as db:
+                db.execute(
+                    "UPDATE games SET cover_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (cover_url, item["id"]),
+                )
+                db.commit()
+            success += 1
+        else:
+            failed += 1
+
+    finished_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    set_app_meta("last_bulk_enrich_at", finished_at)
+    set_app_meta("last_bulk_enrich_success", str(success))
+    set_app_meta("last_bulk_enrich_failed", str(failed))
+    set_app_meta("last_bulk_enrich_total", str(len(items)))
+    jobs.finish(job_id, success=success, failed=failed)
