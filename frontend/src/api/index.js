@@ -77,8 +77,7 @@ export const igdbGamesApi = {
 }
 
 export const importApi = {
-  csv: (formData) => apiPostForm('/api/import/csv', formData),
-  clz: (formData) => apiPostForm('/api/import/clz', formData),
+  file: (formData) => apiPostForm('/api/import', formData),
   exportCsv: () => apiDownload('/api/export/csv', 'pixelated_export.csv')
 }
 

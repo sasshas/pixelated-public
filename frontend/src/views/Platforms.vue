@@ -51,6 +51,12 @@
 
     <div v-if="loading && !games.length" class="loading">Loading collection...</div>
 
+    <div v-else-if="loadError && !games.length" class="empty">
+      <h3>Couldn't load your collection</h3>
+      <p class="mb-2">The server didn't answer properly. {{ loadError.message }}</p>
+      <button type="button" class="btn btn-primary" @click="store.refresh()">Try again</button>
+    </div>
+
     <div v-else-if="!games.length" class="empty">
       <h3>Your collection is empty</h3>
       <p class="mb-2">Add your first item or import from CSV</p>
@@ -102,7 +108,7 @@ const SORTS = ORDERS.map(o => o.value)
 const consolePhotos = loadUiPrefs().consolePhotos
 
 const store = useGameStore()
-const { collection: games, platformMap, loading } = storeToRefs(store)
+const { collection: games, platformMap, loading, error: loadError } = storeToRefs(store)
 
 const sortBy = ref(readSort())
 watch(sortBy, (v) => {

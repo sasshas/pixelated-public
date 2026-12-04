@@ -21,11 +21,10 @@ from .api.routes.lookup import router as lookup_router
 from .api.routes.lots import router as lots_router
 from .api.routes.settings import router as settings_router
 from .api.routes.stats import router as stats_router
-from .clz_import import router as clz_router
 from .database import init_db
 from .price_tracker import router as price_router
 from .scheduler import init_scheduler, shutdown_scheduler
-from . import play_modes_backfill, score_backfill, time_to_beat_backfill
+from . import cover_backfill, play_modes_backfill, score_backfill, time_to_beat_backfill
 
 
 app = FastAPI(title="Pixelated", version=APP_VERSION)
@@ -37,7 +36,6 @@ app.include_router(import_export_router)
 app.include_router(stats_router)
 app.include_router(settings_router)
 app.include_router(backups_router)
-app.include_router(clz_router)
 app.include_router(price_router)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,12 +61,14 @@ async def startup_event():
     score_backfill.start()
     play_modes_backfill.start()
     time_to_beat_backfill.start()
+    cover_backfill.start()
 
 @app.on_event("shutdown")
 async def shutdown_event():
     score_backfill.stop()
     play_modes_backfill.stop()
     time_to_beat_backfill.stop()
+    cover_backfill.stop()
     shutdown_scheduler()
 
 

@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
+from ... import cover_backfill
+from ...collection_import import ImportFormatError, add_items, read_import_file
 from ...database import get_db
 from .backups import save_backup_first
 
@@ -47,134 +49,28 @@ async def upload_cover(file: UploadFile = File(...)):
     return {"url": f"/uploads/{filename}"}
 
 
-@router.post("/api/import/csv")
-async def import_csv(file: UploadFile = File(...)):
-    if not file.filename.endswith(".csv"):
-        raise HTTPException(status_code=400, detail={"code": "bad_request", "message": "File must be a CSV"})
-
-    await save_backup_first("before-import", "the import")
+@router.post("/api/import")
+async def import_collection(file: UploadFile = File(...)):
+    """Import a collection from a CSV (this app's export, CLZ Games' or any with a Title column) or a My Game
+    Collection backup; which one it is comes from the file itself (see collection_import.read_import_file)."""
     content = await file.read()
     try:
-        decoded = content.decode("utf-8")
-    except UnicodeDecodeError:
-        decoded = content.decode("latin-1")
-    reader = csv.DictReader(io.StringIO(decoded))
+        fmt, items, unread = read_import_file(file.filename or "", content)
+    except ImportFormatError as exc:
+        raise HTTPException(status_code=400, detail={"code": "bad_request", "message": str(exc)})
+    if not items:
+        raise HTTPException(
+            status_code=400, detail={"code": "bad_request", "message": f"No items found in this {fmt}."}
+        )
 
-    def safe_float(val):
-        if not val or str(val).strip() == "":
-            return None
-        try:
-            return float(str(val).replace(",", ".").strip()) or None
-        except (ValueError, TypeError):
-            return None
-
-    imported = 0
-    skipped_duplicates = 0
-    errors = []
+    await save_backup_first("before-import", "the import")
     with get_db() as db:
-        for row_num, row in enumerate(reader, start=2):
-            try:
-                platform_name = row.get("Platform", row.get("platform", "")).strip()
-                if not platform_name:
-                    raise ValueError("Missing platform name")
-                platform_row = db.execute(
-                    "SELECT id FROM platforms WHERE name = ?",
-                    (platform_name,),
-                ).fetchone()
-                if platform_row:
-                    platform_id = platform_row[0]
-                else:
-                    platform_type = (
-                        "Console"
-                        if any(
-                            k in platform_name.lower()
-                            for k in [
-                                "playstation",
-                                "xbox",
-                                "nintendo",
-                                "wii",
-                                "gameboy",
-                                "game boy",
-                                "sega",
-                                "dreamcast",
-                                "saturn",
-                                "genesis",
-                                "3ds",
-                                "ds",
-                                "psp",
-                                "vita",
-                            ]
-                        )
-                        else "Other"
-                    )
-                    cursor = db.execute(
-                        "INSERT INTO platforms (name, type) VALUES (?, ?)",
-                        (platform_name, platform_type),
-                    )
-                    platform_id = cursor.lastrowid
-
-                title_val = row.get("Title", row.get("title", "")).strip()
-                if not title_val:
-                    raise ValueError("Missing title")
-                item_type = row.get("Type", row.get("item_type", "")).lower().strip()
-                if not item_type:
-                    title_lower = title_val.lower()
-                    if any(
-                        k in title_lower
-                        for k in [
-                            "gameboy",
-                            "game boy",
-                            "nintendo",
-                            "playstation",
-                            "xbox",
-                            "dreamcast",
-                            "console",
-                            "system",
-                        ]
-                    ):
-                        item_type = "console"
-                    else:
-                        item_type = "game"
-
-                dup = db.execute(
-                    "SELECT id FROM games WHERE LOWER(title) = LOWER(?) AND platform_id = ?",
-                    (title_val, platform_id),
-                ).fetchone()
-                if dup:
-                    skipped_duplicates += 1
-                    continue
-
-                db.execute(
-                    """
-                    INSERT INTO games (
-                        title, platform_id, item_type, barcode, region, condition,
-                        completeness, location, purchase_price, current_value,
-                        notes, is_wishlist
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        title_val,
-                        platform_id,
-                        item_type,
-                        row.get("Barcode", row.get("barcode")) or None,
-                        row.get("Region", row.get("region")) or None,
-                        row.get("Condition", row.get("condition")) or None,
-                        row.get("Completeness", row.get("completeness")) or None,
-                        row.get("Location", row.get("location")) or None,
-                        safe_float(row.get("Purchase Price", row.get("purchase_price"))),
-                        safe_float(row.get("Value", row.get("current_value"))),
-                        row.get("Notes", row.get("notes", "")) or None,
-                        1
-                        if str(row.get("Wishlist", row.get("is_wishlist", ""))).lower()
-                        in ("yes", "true", "1")
-                        else 0,
-                    ),
-                )
-                imported += 1
-            except Exception as e:
-                errors.append(f"Row {row_num}: {str(e)}")
-        db.commit()
-    return {"imported": imported, "skipped_duplicates": skipped_duplicates, "errors": errors or None}
+        result = add_items(db, items)
+    if result["imported"]:
+        # Their covers are still links to IGDB and the like; download them here without making the import wait.
+        cover_backfill.fill_soon()
+    errors = unread + result["errors"]
+    return {**result, "format": fmt, "errors": errors[:50] or None}
 
 
 @router.get("/api/export/csv")

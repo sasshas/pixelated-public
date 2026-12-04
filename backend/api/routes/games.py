@@ -68,11 +68,13 @@ async def create_game(game: GameCreate, force: bool = False):
     if not force:
         with get_db() as db:
             existing = db.execute(
-                "SELECT id FROM games WHERE LOWER(title) = LOWER(?) AND platform_id = ?",
-                (game.title, game.platform_id),
+                "SELECT id, is_wishlist FROM games WHERE LOWER(title) = LOWER(?) AND platform_id = ? "
+                "ORDER BY is_wishlist = ? DESC, id LIMIT 1",
+                (game.title, game.platform_id, 1 if game.is_wishlist else 0),
             ).fetchone()
             if existing:
-                raise conflict("Game already exists", {"existing_id": existing[0]})
+                # Say where the match is: an item on the wishlist is not "already in your collection".
+                raise conflict("Game already exists", {"existing_id": existing[0], "existing_wishlist": bool(existing[1])})
 
     # Cache remote cover image locally before saving
     cover_url = await cache_remote_cover(game.cover_url)

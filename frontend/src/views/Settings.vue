@@ -433,18 +433,22 @@
 
         <div class="settings-columns">
           <div class="subpanel">
-            <h3>CLZ Import</h3>
-            <p class="text-muted mb-2">Import a CSV exported from CLZ / Collectorz.</p>
+            <h3>Import</h3>
+            <p class="text-muted mb-2">
+              A CSV (this app's export, CLZ Games' or any with a Title column) or a My Game Collection backup.
+              The format is recognised automatically; items you already have are skipped.
+            </p>
             <div class="flex gap-2 items-center import-row">
-              <input type="file" accept=".csv" @change="onClzFile" ref="clzInput" />
-              <button class="btn btn-primary" @click="importClz" :disabled="!clzFile || clzLoading">
-                {{ clzLoading ? 'Importing…' : 'Import CLZ CSV' }}
+              <input type="file" @change="onImportFile" />
+              <button class="btn btn-primary" @click="importCollection" :disabled="!importFile || importLoading">
+                {{ importLoading ? 'Importing…' : 'Import' }}
               </button>
             </div>
-            <div v-if="clzResult" class="mt-2">
-              <p class="text-success">{{ clzResult.imported }} imported</p>
-              <p v-if="clzResult.skipped" class="text-muted">{{ clzResult.skipped }} skipped</p>
-              <p v-for="err in clzResult.errors" :key="err" class="text-error">{{ err }}</p>
+            <div v-if="importResult" class="mt-2">
+              <p v-if="importResult.format" class="text-muted">Read as: {{ importResult.format }}</p>
+              <p v-if="importResult.imported != null" class="text-success">{{ importResult.imported }} imported</p>
+              <p v-if="importResult.skipped_duplicates" class="text-muted">{{ importResult.skipped_duplicates }} already in your collection, skipped</p>
+              <p v-for="err in importResult.errors" :key="err" class="text-error">{{ err }}</p>
             </div>
           </div>
 
@@ -684,9 +688,9 @@ const enrichLimit = ref(500)
 const enrichProgress = ref({ success: 0, failed: 0, total: 0 })
 const clearing = ref(false)
 const clearDone = ref(false)
-const clzFile = ref(null)
-const clzLoading = ref(false)
-const clzResult = ref(null)
+const importFile = ref(null)
+const importLoading = ref(false)
+const importResult = ref(null)
 const clearLoading = ref(false)
 const clearResult = ref(null)
 const priceUpdating = ref(false)
@@ -842,30 +846,33 @@ function formatTimestamp(value) {
   }
 }
 
-function onClzFile(e) {
-  clzFile.value = e.target.files[0]
+function onImportFile(e) {
+  importFile.value = e.target.files[0]
+  importResult.value = null
 }
 
-async function importClz() {
-  if (!clzFile.value) return
-  clzLoading.value = true
-  clzResult.value = null
+async function importCollection() {
+  if (!importFile.value) return
+  importLoading.value = true
+  importResult.value = null
   const formData = new FormData()
-  formData.append('file', clzFile.value)
+  formData.append('file', importFile.value)
   try {
-    const res = await importApi.clz(formData)
-    clzResult.value = res.data
+    const res = await importApi.file(formData)
     if (res.ok) {
-      notifySuccess(`CLZ import finished (${clzResult.value?.imported ?? 0} imported).`)
+      importResult.value = res.data
+      notifySuccess(`Import finished (${res.data?.imported ?? 0} imported).`)
     } else {
       const detail = res.data?.detail
-      notifyError(detail?.message || detail || clzResult.value?.error || 'CLZ import failed.')
+      const message = detail?.message || detail || 'Import failed.'
+      importResult.value = { errors: [message] }
+      notifyError(message)
     }
   } catch (e) {
-    clzResult.value = { imported: 0, skipped: 0, errors: ['Import failed'] }
-    notifyError('CLZ import failed.')
+    importResult.value = { errors: ['Import failed'] }
+    notifyError('Import failed.')
   } finally {
-    clzLoading.value = false
+    importLoading.value = false
     loadBackups() // the import saved a backup first
   }
 }

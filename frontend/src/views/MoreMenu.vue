@@ -41,7 +41,7 @@ const groups = [
   {
     title: 'Data',
     rows: [
-      { to: '/import', icon: '🧾', title: 'Import / Export', hint: 'CSV and CLZ tools' },
+      { to: '/import', icon: '🧾', title: 'Import / Export', hint: 'CSV, CLZ and My Game Collection' },
       backup,
     ],
   },

@@ -16,5 +16,6 @@ os.environ["UPLOADS_DIR"] = (_tmp / "uploads").as_posix()
 os.environ["SCORE_BACKFILL"] = "0"
 os.environ["PLAY_MODES_BACKFILL"] = "0"
 os.environ["TIME_TO_BEAT_BACKFILL"] = "0"
+os.environ["COVER_BACKFILL"] = "0"
 # No automatic backups on a timer either; the backup tests make theirs directly.
 os.environ["AUTO_BACKUP_SCHEDULER"] = "0"

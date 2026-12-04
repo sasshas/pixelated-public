@@ -1,6 +1,6 @@
 import unittest
 
-from backend.clz_import import parse_price
+from backend.collection_import import parse_price
 from backend.services.price.utils import _to_aud
 
 

@@ -399,8 +399,8 @@
         <textarea v-model="game.notes" rows="3" aria-label="Notes" placeholder="Anything worth remembering about this one"></textarea>
       </section>
 
-      <div v-if="duplicateWarning" class="notice notice-warn">
-        <span>This is already in your collection on that platform.</span>
+      <div v-if="duplicateWarning" ref="duplicateNotice" class="notice notice-warn" role="alert">
+        <span>{{ duplicateWarning.wishlist ? 'This is already on your wishlist for that platform.' : 'This is already in your collection on that platform.' }}</span>
         <div class="notice-actions">
           <router-link v-if="duplicateWarning.existing_id" :to="`/game/${duplicateWarning.existing_id}`" class="tb-pill">View it</router-link>
           <button type="button" class="tb-pill" :disabled="saving" @click="saveAnyway">Save anyway</button>
@@ -489,7 +489,8 @@ const sourceCover = ref(null)       // the picked result's own cover, so a box s
 const boxScans = ref([])
 const existingMatch = ref(null)
 const barcodeInfo = ref('')
-const duplicateWarning = ref(null)  // { existing_id } when the save was refused as a duplicate
+const duplicateWarning = ref(null)  // { existing_id, wishlist } when the save was refused as a duplicate
+const duplicateNotice = ref(null)
 const saveForced = ref(false)
 const findInput = ref(null)
 const titleInput = ref(null)
@@ -941,7 +942,10 @@ async function saveGame() {
       : await gamesApi.create(payload, saveForced.value)
     if (res.status === 409) {
       const data = res.data?.detail || res.data || {}
-      duplicateWarning.value = { existing_id: data.existing_id }
+      duplicateWarning.value = { existing_id: data.existing_id, wishlist: !!data.existing_wishlist }
+      // It sits at the end of the form, usually off screen when Add is tapped.
+      await nextTick()
+      duplicateNotice.value?.scrollIntoView({ block: 'center' })
       return
     }
     if (res.ok) {
@@ -1782,9 +1786,15 @@ svg {
     flex: 1;
   }
 
-  /* Above the floating bottom bar. */
+  /* Above the floating bottom bar, pinned to the screen the same way it is. Sticky placed it against the bottom of the
+     page's scroll box instead, and on phone browsers with a bottom toolbar (Edge) that box runs on under the toolbar,
+     so the buttons sank behind the bottom bar and couldn't be tapped. (The page's bottom padding leaves room for it.) */
   .action-bar {
+    position: fixed;
+    left: var(--container-padding, 1rem);
+    right: var(--container-padding, 1rem);
     bottom: calc(var(--nav-bottom, 1rem) + 64px + 0.75rem);
+    z-index: 100;
   }
 
   .action-bar {

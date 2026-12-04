@@ -2,81 +2,41 @@
   <div class="container">
     <h1 class="mb-3">Import Collection</h1>
 
-    <!-- Normal CSV Import -->
+    <!-- One import for every format: the server works out which one the file is. -->
     <div class="card">
-      <h3>Import from CSV</h3>
+      <h3>Import a collection</h3>
       <p class="text-muted mb-2">
-        Upload a CSV file with columns: Title, Platform, Barcode, Region, Condition, Completeness, Purchase Price, Value, Notes
+        Choose any of these and it is recognised automatically:
+      </p>
+      <ul class="format-list text-muted mb-2">
+        <li><strong>CSV</strong>: this app's export, CLZ Games' export, or any spreadsheet with a Title column (Platform, Barcode, Purchase Price, Value, Notes and the rest are read when they're there)</li>
+        <li><strong>My Game Collection backup</strong> (Android): the backup file as the app saves it, often named like <code>20261203_161938.c</code></li>
+      </ul>
+      <p class="text-muted mb-2">
+        Items you already have (same title on the same platform) are skipped, so importing a file twice is safe. A backup is saved first, and covers are downloaded in the background afterwards.
       </p>
 
-      <input
-        type="file"
-        accept=".csv"
-        @change="handleFile"
-        class="mb-2"
-      />
+      <input type="file" @change="handleFile" class="mb-2" />
 
-      <button
-        @click="importFile"
-        class="btn btn-primary"
-        :disabled="!file || importing"
-      >
+      <button @click="importFile" class="btn btn-primary" :disabled="!file || importing">
         {{ importing ? 'Importing...' : 'Import' }}
       </button>
 
       <div v-if="result" class="result mt-2">
+        <p v-if="result.format" class="text-muted">Read as: {{ result.format }}</p>
         <p v-if="result.imported > 0" class="text-success">
-          ✅ Imported {{ result.imported }} game{{ result.imported === 1 ? '' : 's' }}
+          ✅ Imported {{ result.imported }} item{{ result.imported === 1 ? '' : 's' }}
         </p>
         <p v-if="result.skipped_duplicates > 0" class="text-muted">
-          ⏩ {{ result.skipped_duplicates }} duplicate{{ result.skipped_duplicates === 1 ? '' : 's' }} skipped
+          ⏩ {{ result.skipped_duplicates }} already in your collection, skipped
         </p>
         <div v-if="result.errors?.length" class="error-block">
-          <p class="text-error">⚠️ {{ result.errors.length }} row(s) failed:</p>
+          <p class="text-error">⚠️ {{ result.errors.length }} could not be imported:</p>
           <ul class="error-list">
             <li v-for="err in result.errors" :key="err">{{ err }}</li>
           </ul>
         </div>
         <p v-if="result.error" class="text-error">❌ {{ result.error }}</p>
-      </div>
-    </div>
-
-    <!-- CLZ Import -->
-    <div class="card mt-3">
-      <h3>Import from CLZ Games</h3>
-      <p class="text-muted mb-2">
-        Upload a CSV exported from CLZ Games. Handles CLZ column names, price formats with currency symbols or comma decimals, and multiple date formats.
-      </p>
-
-      <input
-        type="file"
-        accept=".csv"
-        @change="handleClzFile"
-        class="mb-2"
-      />
-
-      <button
-        @click="importClzFile"
-        class="btn btn-primary"
-        :disabled="!clzFile || clzImporting"
-      >
-        {{ clzImporting ? 'Importing...' : 'Import CLZ' }}
-      </button>
-
-      <div v-if="clzResult" class="result mt-2">
-        <p v-if="clzResult.imported > 0" class="text-success">
-          ✅ Imported {{ clzResult.imported }} games
-        </p>
-        <p v-if="clzResult.skipped > 0" class="text-muted">
-          ⏭️ Skipped {{ clzResult.skipped }} rows (empty title)
-        </p>
-        <div v-if="clzResult.errors?.length" class="error-block">
-          <p class="text-error">⚠️ {{ clzResult.errors.length }} row(s) failed:</p>
-          <ul class="error-list">
-            <li v-for="err in clzResult.errors" :key="err">{{ err }}</li>
-          </ul>
-        </div>
-        <p v-if="clzResult.error" class="text-error">❌ {{ clzResult.error }}</p>
       </div>
     </div>
 
@@ -100,18 +60,9 @@ const file = ref(null)
 const importing = ref(false)
 const result = ref(null)
 
-const clzFile = ref(null)
-const clzImporting = ref(false)
-const clzResult = ref(null)
-
 function handleFile(e) {
   file.value = e.target.files[0]
   result.value = null
-}
-
-function handleClzFile(e) {
-  clzFile.value = e.target.files[0]
-  clzResult.value = null
 }
 
 async function importFile() {
@@ -122,45 +73,22 @@ async function importFile() {
   formData.append('file', file.value)
 
   try {
-    const res = await importApi.csv(formData)
-    result.value = res.data
-    if (!res.ok) {
-      const detail = result.value?.detail
-      notifyError(detail?.message || detail || result.value?.error || 'CSV import failed.')
+    const res = await importApi.file(formData)
+    if (res.ok) {
+      result.value = res.data
+      notifySuccess(`Import finished (${res.data?.imported ?? 0} imported).`)
     } else {
-      notifySuccess(`CSV import finished (${result.value?.imported ?? 0} imported).`)
+      const detail = res.data?.detail
+      const message = detail?.message || detail || 'Import failed.'
+      result.value = { error: message }
+      notifyError(message)
     }
   } catch (e) {
     console.error('Import failed:', e)
     result.value = { error: 'Import failed' }
-    notifyError('CSV import failed.')
+    notifyError('Import failed.')
   } finally {
     importing.value = false
-  }
-}
-
-async function importClzFile() {
-  if (!clzFile.value) return
-
-  clzImporting.value = true
-  const formData = new FormData()
-  formData.append('file', clzFile.value)
-
-  try {
-    const res = await importApi.clz(formData)
-    clzResult.value = res.data
-    if (!res.ok) {
-      const detail = clzResult.value?.detail
-      notifyError(detail?.message || detail || clzResult.value?.error || 'CLZ import failed.')
-    } else {
-      notifySuccess(`CLZ import finished (${clzResult.value?.imported ?? 0} imported).`)
-    }
-  } catch (e) {
-    console.error('CLZ import failed:', e)
-    clzResult.value = { error: 'Import failed' }
-    notifyError('CLZ import failed.')
-  } finally {
-    clzImporting.value = false
   }
 }
 
@@ -184,6 +112,10 @@ async function exportCsv() {
   background: var(--bg);
   padding: 1rem;
   border-radius: 0.5rem;
+}
+
+.format-list {
+  margin: 0 0 0.5rem 1.25rem;
 }
 
 .error-block {

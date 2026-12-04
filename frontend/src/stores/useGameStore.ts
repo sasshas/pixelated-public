@@ -23,25 +23,56 @@ export const useGameStore = defineStore('games', () => {
 
   // ── Actions ────────────────────────────────────────────────
 
-  /** Load all data – skips if already cached, unless forced. */
-  async function load(force = false): Promise<void> {
-    if (loaded.value && !force) return
-    loading.value = true
+  // When the list was last fetched. A tab left open (on the desktop, say) must still see what was added elsewhere (from
+  // the phone): before, it fetched once per page load, showed an empty collection, and then the add form said the item
+  // it had just been told wasn't there was "already in your collection".
+  let fetchedAt = 0
+  const STALE_MS = 30_000
+  let inFlight: Promise<void> | null = null
+
+  /** Load all data. Cached data shows straight away; if it is over 30 s old it is fetched again behind it. */
+  function load(force = false): Promise<void> {
+    // A forced refresh (just after a save) must not settle for a fetch that started before the save.
+    if (inFlight && !force) return inFlight
+    if (loaded.value && !force && Date.now() - fetchedAt < STALE_MS) return Promise.resolve()
+    const run: Promise<void> = (inFlight || Promise.resolve())
+      .then(() => fetchAll(!loaded.value))
+      .finally(() => { if (inFlight === run) inFlight = null })
+    inFlight = run
+    return run
+  }
+
+  async function fetchAll(showLoading: boolean): Promise<void> {
+    if (showLoading) loading.value = true
     error.value = null
     try {
       const [gRes, pRes] = await Promise.all([
         gamesApi.list(),
         platformsApi.list()
       ])
-      games.value = Array.isArray(gRes.data) ? (gRes.data as Game[]) : []
-      platforms.value = Array.isArray(pRes.data) ? (pRes.data as Platform[]) : []
-      loaded.value = true
+      // A failed fetch keeps what is shown rather than blanking it.
+      if (gRes.ok) games.value = Array.isArray(gRes.data) ? (gRes.data as Game[]) : []
+      if (pRes.ok) platforms.value = Array.isArray(pRes.data) ? (pRes.data as Platform[]) : []
+      if (gRes.ok && pRes.ok) {
+        loaded.value = true
+        fetchedAt = Date.now()
+      } else {
+        // Pages say so rather than showing an empty collection that isn't.
+        error.value = new Error(`Couldn't load the collection (HTTP ${gRes.ok ? pRes.status : gRes.status})`)
+      }
     } catch (e: unknown) {
       error.value = e
       console.error('[GameStore] Failed to load data:', e)
     } finally {
       loading.value = false
     }
+  }
+
+  // Coming back to the tab: pick up changes made elsewhere in the meantime.
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && loaded.value) load()
+    })
   }
 
   /** Force a full refresh from the server (after add / delete / edit). */
